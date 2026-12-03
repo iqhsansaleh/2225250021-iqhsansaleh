@@ -2,14 +2,14 @@
 ai_tutor.py
 Modul Asisten Tutor AI Berbasis Google Gemini API
 Berlandaskan Rigorous Mathematical Thinking (RMT) & Mediated Learning Experience (MLE)
-Dengan Auto-Discovery Model & Dynamic Fallback Resilience
+Dengan Auto-Discovery Model Teks & Dynamic Fallback Resilience
 """
 
 import os
 import json
 import urllib.request
 import urllib.error
-from typing import List, Dict, Any, Optional
+from typing import List, Dict, Optional
 import streamlit as st
 
 SYSTEM_PROMPT_RMT = """
@@ -24,17 +24,41 @@ PEDOMAN UTAMA:
 5. Selalu sertakan langkah VERIFIKASI / REFLEKSI SOLUSI di akhir pemecahan masalah persamaan.
 """
 
-# Urutan prioritas model Gemini aktif
+# Urutan prioritas model chat teks Gemini aktif
 KANDIDAT_MODEL_DEFAULT = [
     "gemini-2.5-flash",
+    "gemini-2.5-flash-lite",
     "gemini-2.0-flash",
+    "gemini-2.0-flash-lite",
     "gemini-2.5-pro",
-    "gemini-2.0-flash-exp",
-    "gemini-1.5-flash-latest",
     "gemini-1.5-flash",
     "gemini-1.5-pro",
-    "gemini-pro"
 ]
+
+# Kata kunci model non-chat teks (TTS, audio, image, video, embedding, dll.) yang harus dikecualikan
+KATA_KUNCI_DIKECUALIKAN = (
+    "tts",
+    "image",
+    "imagen",
+    "veo",
+    "lyria",
+    "audio",
+    "robotics",
+    "computer-use",
+    "embedding",
+    "aqa",
+    "deep-research",
+    "customtools",
+)
+
+
+def _adalah_model_chat_teks(nama_model: str) -> bool:
+    """Memastikan model adalah model Gemini untuk generasi teks (bukan TTS/audio/gambar)."""
+    nama = nama_model.lower().strip()
+    if not nama.startswith("gemini"):
+        return False
+    return not any(kata in nama for kata in KATA_KUNCI_DIKECUALIKAN)
+
 
 def ambil_gemini_api_key() -> str:
     """Mengambil Gemini API Key dari session_state, st.secrets, atau os.environ"""
@@ -58,8 +82,9 @@ def ambil_gemini_api_key() -> str:
 
     return ""
 
+
 def dapatkan_model_tersedia(api_key: str) -> List[str]:
-    """Mendeteksi daftar model yang aktif untuk API Key ini via ModelService.ListModels"""
+    """Mendeteksi daftar model chat teks yang aktif untuk API Key ini via ModelService.ListModels"""
     url = f"https://generativelanguage.googleapis.com/v1beta/models?key={api_key}"
     req = urllib.request.Request(url, headers={"Content-Type": "application/json"})
     try:
@@ -71,28 +96,37 @@ def dapatkan_model_tersedia(api_key: str) -> List[str]:
                 methods = m.get("supportedGenerationMethods", [])
                 if "generateContent" in methods:
                     nama = m.get("name", "").replace("models/", "").strip()
-                    if nama:
+                    if nama and _adalah_model_chat_teks(nama):
                         cocok.append(nama)
             return cocok
     except Exception:
         return []
 
+
 def pilih_model_terbaik(model_list: List[str]) -> str:
-    """Memilih model terbaik dari daftar model yang terdeteksi"""
-    if not model_list:
+    """Memilih model chat teks terbaik dari daftar model yang terdeteksi"""
+    kandidat_valid = [m for m in model_list if _adalah_model_chat_teks(m)]
+    if not kandidat_valid:
         return KANDIDAT_MODEL_DEFAULT[0]
 
+    # Prioritas 1: Pencocokan persis (exact match) sesuai daftar urutan
     for kandidat in KANDIDAT_MODEL_DEFAULT:
-        for m in model_list:
-            if m == kandidat or m.startswith(kandidat):
+        if kandidat in kandidat_valid:
+            return kandidat
+
+    # Prioritas 2: Pencocokan awalan (misal versi bertanggal seperti gemini-2.5-flash-001)
+    for kandidat in KANDIDAT_MODEL_DEFAULT:
+        for m in kandidat_valid:
+            if m.startswith(kandidat):
                 return m
 
-    # Cari yang mengandung kata flash
-    for m in model_list:
+    # Prioritas 3: Model flash lain yang valid
+    for m in kandidat_valid:
         if "flash" in m.lower():
             return m
 
-    return model_list[0]
+    return kandidat_valid[0]
+
 
 def _kirim_ke_gemini(model_name: str, api_key: str, payload: dict) -> str:
     """Helper fungsi untuk mengirimkan request REST ke model tertentu"""
@@ -109,14 +143,23 @@ def _kirim_ke_gemini(model_name: str, api_key: str, payload: dict) -> str:
         candidates = data.get("candidates", [])
         if candidates:
             parts = candidates[0].get("content", {}).get("parts", [])
-            if parts:
-                return parts[0].get("text", "Tutor AI tidak memberikan jawaban teks.")
+            teks_parts = [p.get("text", "") for p in parts if p.get("text")]
+            if teks_parts:
+                return "\n".join(teks_parts)
         return "Maaf, Tutor AI tidak dapat menghasilkan tanggapan saat ini."
+
+
+def _ekstrak_pesan_error_http(error_body: str) -> str:
+    try:
+        err_json = json.loads(error_body)
+        return err_json.get("error", {}).get("message", error_body)
+    except Exception:
+        return error_body
+
 
 def tanya_tutor_gemini(pesan_siswa: str, api_key: str, riwayat_obrolan: Optional[List[Dict[str, str]]] = None) -> str:
     """
-    Mengirimkan prompt ke Google Gemini API dengan auto-discovery model dan multi-model fallback.
-    Mencegah error 404 jika model lama telah dipensiunkan oleh Google.
+    Mengirimkan prompt ke Google Gemini API dengan auto-discovery model teks dan multi-model fallback.
     """
     if not api_key:
         raise ValueError("API Key Google Gemini belum dimasukkan. Silakan pasang API Key Anda.")
@@ -143,17 +186,19 @@ def tanya_tutor_gemini(pesan_siswa: str, api_key: str, riwayat_obrolan: Optional
         "contents": contents,
         "generationConfig": {
             "temperature": 0.7,
-            "maxOutputTokens": 1200
+            "maxOutputTokens": 4096
         }
     }
 
-    # 1. Cek model aktif yang tersimpan di sesi
-    daftar_antrian = []
+    # 1. Cek model aktif yang tersimpan di sesi (hanya jika valid untuk chat teks)
+    daftar_antrian: List[str] = []
     model_aktif = st.session_state.get("gemini_active_model", "")
-    if model_aktif:
+    if model_aktif and _adalah_model_chat_teks(model_aktif):
         daftar_antrian.append(model_aktif)
+    elif model_aktif:
+        st.session_state["gemini_active_model"] = ""
 
-    # 2. Deteksi otomatis model yang aktif dari akun pengguna via ModelService.ListModels
+    # 2. Deteksi otomatis model teks yang aktif dari akun pengguna via ModelService.ListModels
     model_terdeteksi = dapatkan_model_tersedia(api_key)
     if model_terdeteksi:
         terbaik = pilih_model_terbaik(model_terdeteksi)
@@ -163,7 +208,7 @@ def tanya_tutor_gemini(pesan_siswa: str, api_key: str, riwayat_obrolan: Optional
             if m not in daftar_antrian:
                 daftar_antrian.append(m)
 
-    # 3. Masukkan kandidat cadangan
+    # 3. Masukkan kandidat default sebagai cadangan
     for k in KANDIDAT_MODEL_DEFAULT:
         if k not in daftar_antrian:
             daftar_antrian.append(k)
@@ -173,22 +218,26 @@ def tanya_tutor_gemini(pesan_siswa: str, api_key: str, riwayat_obrolan: Optional
     for model_coba in daftar_antrian:
         try:
             hasil = _kirim_ke_gemini(model_coba, api_key, payload)
-            # Sukses: simpan model yang bekerja ke session state
             st.session_state["gemini_active_model"] = model_coba
             return hasil
         except urllib.error.HTTPError as e:
             error_msg = e.read().decode("utf-8", errors="ignore")
-            # Jika error 404 (model tidak didukung/ditemukan pada versi ini), coba model berikutnya
-            if e.code == 404:
-                terakhir_error = f"Model '{model_coba}' tidak ditemukan di API (404)."
+            pesan_detail = _ekstrak_pesan_error_http(error_msg)
+            detail_lower = pesan_detail.lower()
+
+            if st.session_state.get("gemini_active_model") == model_coba:
+                st.session_state["gemini_active_model"] = ""
+
+            # Hentikan langsung jika masalah autentikasi / API key tidak valid
+            if e.code in (401, 403) or "api key not valid" in detail_lower or "api_key_invalid" in detail_lower:
+                raise RuntimeError(f"API Key Google Gemini tidak valid atau belum diaktifkan (Kode {e.code}): {pesan_detail}")
+
+            # Jika model tidak ditemukan (404), kuota model spesifik habis (429), atau ketidakcocokan kapabilitas model (400) -> lanjut ke model berikutnya
+            if e.code in (400, 404, 429):
+                terakhir_error = f"{model_coba} (Kode {e.code}): {pesan_detail}"
                 continue
-            else:
-                try:
-                    err_json = json.loads(error_msg)
-                    pesan_detail = err_json.get("error", {}).get("message", error_msg)
-                except Exception:
-                    pesan_detail = error_msg
-                raise RuntimeError(f"Gagal menghubungi Google Gemini API ({model_coba} - Kode {e.code}): {pesan_detail}")
+
+            raise RuntimeError(f"Gagal menghubungi Google Gemini API ({model_coba} - Kode {e.code}): {pesan_detail}")
         except Exception as e:
             terakhir_error = str(e)
             continue
