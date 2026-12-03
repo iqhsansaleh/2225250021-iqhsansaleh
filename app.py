@@ -36,8 +36,8 @@ if not os.path.exists(FILE_DATA_SISWA):
 
 def ambil_konfigurasi():
     konfigurasi = {
-        "token_aktif": os.environ.get("ALJABAR_TOKEN_AKTIF", "").strip().upper(),
-        "pin_guru": os.environ.get("ALJABAR_PIN_GURU", "").strip(),
+        "token_aktif": os.environ.get("ALJABAR_TOKEN_AKTIF", "UJICOBA2026").strip().upper(),
+        "pin_guru": os.environ.get("ALJABAR_PIN_GURU", "123456").strip(),
     }
     if os.path.exists(FILE_CONFIG):
         try:
