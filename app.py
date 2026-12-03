@@ -670,9 +670,13 @@ elif st.session_state.current_panel == "4. Kalkulator Siap Digunakan":
             col_k1, col_k2 = st.columns([4, 1])
             with col_k1:
                 st.success("🟢 **Google Gemini API Aktif & Siap Membantu Belajar!**")
+                model_terpilih = st.session_state.get("gemini_active_model")
+                if model_terpilih:
+                    st.caption(f"🤖 Model AI aktif: `{model_terpilih}`")
             with col_k2:
                 if st.button("Ubah API Key 🔄", key="btn_ubah_key"):
                     st.session_state.custom_gemini_api_key = ""
+                    st.session_state.gemini_active_model = ""
                     st.rerun()
 
             st.markdown("#### 💡 Pertanyaan Pemantik Cepat (Klik untuk Mencoba):")
