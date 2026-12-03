@@ -20,15 +20,27 @@ from algebra_engine import (
     selesaikan_plsv
 )
 from ai_tutor import ambil_gemini_api_key, tanya_tutor_gemini
+from supabase_client import (
+    supabase_aktif,
+    uji_koneksi_supabase,
+    ambil_konfigurasi_supabase,
+    simpan_konfigurasi_supabase,
+    simpan_registrasi_siswa_supabase,
+    ambil_semua_siswa_supabase,
+    hapus_semua_siswa_supabase,
+    catat_aktivitas_rmt,
+    ambil_aktivitas_rmt_supabase,
+    hapus_semua_aktivitas_supabase,
+)
 
 # -----------------------------------------------------------------------------
-# 1. KONFIGURASI FILE DATA & TOKEN
+# 1. KONFIGURASI FILE DATA, SUPABASE & TOKEN
 # -----------------------------------------------------------------------------
 DATA_DIR = os.path.dirname(os.path.abspath(__file__))
 FILE_DATA_SISWA = os.path.join(DATA_DIR, "data_siswa.csv")
 FILE_CONFIG = os.path.join(DATA_DIR, "config_guru.json")
 
-# Inisialisasi file CSV data siswa jika belum ada
+# Inisialisasi file CSV data siswa lokal (cadangan jika Supabase tidak aktif)
 if not os.path.exists(FILE_DATA_SISWA):
     with open(FILE_DATA_SISWA, mode="w", newline="", encoding="utf-8") as f:
         writer = csv.writer(f)
@@ -58,17 +70,49 @@ def ambil_konfigurasi():
     except Exception:
         pass
 
+    # Jika Supabase aktif, konfigurasi dari cloud menjadi sumber utama agar sinkron real-time
+    if supabase_aktif():
+        cfg_db = ambil_konfigurasi_supabase()
+        if cfg_db:
+            if cfg_db.get("token_aktif"):
+                konfigurasi["token_aktif"] = cfg_db["token_aktif"]
+            if cfg_db.get("pin_guru"):
+                konfigurasi["pin_guru"] = cfg_db["pin_guru"]
+
     return konfigurasi
 
 def simpan_konfigurasi(token_baru, pin_baru):
-    with open(FILE_CONFIG, mode="w", encoding="utf-8") as f:
-        json.dump({"token_aktif": token_baru.strip().upper(), "pin_guru": pin_baru.strip()}, f, indent=4)
+    try:
+        with open(FILE_CONFIG, mode="w", encoding="utf-8") as f:
+            json.dump({"token_aktif": token_baru.strip().upper(), "pin_guru": pin_baru.strip()}, f, indent=4)
+    except Exception:
+        pass
+    if supabase_aktif():
+        simpan_konfigurasi_supabase(token_baru, pin_baru)
 
-def simpan_data_siswa_ke_csv(nama, kelas, sekolah, absen, pemahaman):
-    waktu = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-    with open(FILE_DATA_SISWA, mode="a", newline="", encoding="utf-8") as f:
-        writer = csv.writer(f)
-        writer.writerow([waktu, nama, kelas, sekolah, absen, pemahaman])
+def simpan_data_siswa(nama, kelas, sekolah, absen, pemahaman):
+    # Simpan ke file CSV lokal sebagai cadangan
+    try:
+        waktu = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        with open(FILE_DATA_SISWA, mode="a", newline="", encoding="utf-8") as f:
+            writer = csv.writer(f)
+            writer.writerow([waktu, nama, kelas, sekolah, absen, pemahaman])
+    except Exception:
+        pass
+
+    # Simpan ke database cloud Supabase jika aktif
+    if supabase_aktif():
+        simpan_registrasi_siswa_supabase(nama, kelas, sekolah, absen, pemahaman)
+
+def log_aktivitas_siswa(jenis_aktivitas, topik, input_siswa, hasil_atau_respon):
+    """Mencatat aktivitas RMT siswa ke Supabase apabila aktif."""
+    if not supabase_aktif():
+        return
+    siswa_aktif = st.session_state.get("siswa", {})
+    nama = siswa_aktif.get("nama") or "Pengguna"
+    kelas = siswa_aktif.get("kelas") or "-"
+    sekolah = siswa_aktif.get("sekolah") or "-"
+    catat_aktivitas_rmt(nama, kelas, sekolah, jenis_aktivitas, topik, input_siswa, hasil_atau_respon)
 
 # -----------------------------------------------------------------------------
 # 2. KONFIGURASI HALAMAN & STATE MANAGEMENT
@@ -242,6 +286,10 @@ with st.sidebar:
                 st.session_state.is_guru = False
                 st.rerun()
 
+    if supabase_aktif():
+        st.caption("☁️ Penyimpanan: Supabase Cloud")
+    else:
+        st.caption("💾 Penyimpanan: Lokal (CSV/JSON)")
     st.caption("Proyek Smt 3 - Pendidikan Matematika")
 
 
@@ -327,7 +375,7 @@ elif st.session_state.current_panel == "2. Registrasi":
                 st.session_state.siswa["absen"] = absen_input.strip()
                 st.session_state.siswa["terdaftar"] = True
 
-                simpan_data_siswa_ke_csv(
+                simpan_data_siswa(
                     nama_input.strip(),
                     kelas_input,
                     sekolah_input.strip(),
@@ -490,16 +538,27 @@ elif st.session_state.current_panel == "4. Kalkulator Siap Digunakan":
                     "B. Aturan mekanis pindah ruas dan ganti tanda",
                     "C. Sifat Asosiatif Perkalian semata"
                 ],
+                index=None,
                 key="kuis_simp"
             )
-            if pilihan_sifat.startswith("A"):
-                st.success("🎯 **Tepat Sekali!** Suku sejenis dapat digabung karena memiliki variabel sekutu yang sama, sehingga berlaku $ax + bx = (a + b)x$.")
-            else:
-                st.info("💡 Pilihan A adalah yang benar. Penjumlahan suku sejenis bersandar langsung pada sifat distributif!")
+            if pilihan_sifat:
+                if st.session_state.get("_logged_kuis_simp") != pilihan_sifat:
+                    st.session_state["_logged_kuis_simp"] = pilihan_sifat
+                    log_aktivitas_siswa(
+                        "Uji Nalar RMT",
+                        "Sederhanakan Aljabar",
+                        "Pemahaman sifat penggabungan suku sejenis",
+                        pilihan_sifat,
+                    )
+                if pilihan_sifat.startswith("A"):
+                    st.success("🎯 **Tepat Sekali!** Suku sejenis dapat digabung karena memiliki variabel sekutu yang sama, sehingga berlaku $ax + bx = (a + b)x$.")
+                else:
+                    st.info("💡 Pilihan A adalah yang benar. Penjumlahan suku sejenis bersandar langsung pada sifat distributif!")
 
         if st.button("🚀 Sederhanakan Secara Rigorous", type="primary", key="btn_simp"):
             try:
                 hasil = sederhanakan_aljabar(eks_in)
+                log_aktivitas_siswa("Kalkulator", "Sederhanakan Aljabar", eks_in, hasil["hasil_latex"])
                 st.success("✅ Bentuk Paling Sederhana (Kanonik):")
                 st.latex(hasil["hasil_latex"])
 
@@ -527,6 +586,12 @@ elif st.session_state.current_panel == "4. Kalkulator Siap Digunakan":
         if st.button("🔍 Bedah Atribut Kritis Aljabar", type="primary", key="btn_bedah"):
             try:
                 data = bedah_unsur_aljabar(in_bedah)
+                log_aktivitas_siswa(
+                    "Kalkulator",
+                    "Bedah Unsur Aljabar",
+                    in_bedah,
+                    f"{data['klasifikasi_suku']} | Variabel: {', '.join(data['variabel'])}",
+                )
                 st.latex(data["ekspresi_latex"])
 
                 c1, c2, c3 = st.columns(3)
@@ -561,6 +626,7 @@ elif st.session_state.current_panel == "4. Kalkulator Siap Digunakan":
         if st.button("🚀 Jabarkan Secara Distributif", type="primary", key="btn_dist"):
             try:
                 hasil_dist = perkalian_distributif(float(k_val), isi_kr)
+                log_aktivitas_siswa("Kalkulator", "Perkalian Distributif", f"{k_val}({isi_kr})", hasil_dist["hasil_latex"])
                 st.success("✅ Bentuk Hasil Ekspansi:")
                 st.latex(hasil_dist["hasil_latex"])
 
@@ -588,6 +654,7 @@ elif st.session_state.current_panel == "4. Kalkulator Siap Digunakan":
         if st.button("🔢 Hitung Nilai Numerik", type="primary", key="btn_subst"):
             try:
                 res_subst = evaluasi_nilai_aljabar(subst_e, {"x": float(subst_x)})
+                log_aktivitas_siswa("Kalkulator", "Evaluasi / Substitusi", f"{subst_e} (x={subst_x})", res_subst["hasil_akhir"])
                 st.success(f"Nilai Numerik Akhir: **{res_subst['hasil_akhir']}**")
 
                 for step in res_subst["langkah_langkah"]:
@@ -617,16 +684,27 @@ elif st.session_state.current_panel == "4. Kalkulator Siap Digunakan":
                     "A. Kedua ruas ditambahkan invers aditif dari +5 (yaitu -5) agar timbangan tetap setara: (2x + 5) + (-5) = 15 + (-5)",
                     "B. Angka 5 dipindahkan melompati sama dengan lalu otomatis berganti tanda menjadi minus"
                 ],
+                index=None,
                 key="kuis_plsv"
             )
-            if opsi_plsv.startswith("A"):
-                st.success("🎯 **Luar Biasa!** Anda berpikir secara matematis ketat (*Rigorous*). Kesetaraan hanya terjaga jika perlakuan yang sama diterapkan pada kedua ruas.")
-            else:
-                st.warning("⚠️ Opsi B adalah jalan pintas mekanis yang menghilangkan esensi keseimbangan persamaan matematika!")
+            if opsi_plsv:
+                if st.session_state.get("_logged_kuis_plsv") != opsi_plsv:
+                    st.session_state["_logged_kuis_plsv"] = opsi_plsv
+                    log_aktivitas_siswa(
+                        "Uji Nalar RMT",
+                        "Persamaan Linear (PLSV)",
+                        "Pemahaman prinsip kesetaraan vs pindah ruas",
+                        opsi_plsv,
+                    )
+                if opsi_plsv.startswith("A"):
+                    st.success("🎯 **Luar Biasa!** Anda berpikir secara matematis ketat (*Rigorous*). Kesetaraan hanya terjaga jika perlakuan yang sama diterapkan pada kedua ruas.")
+                else:
+                    st.warning("⚠️ Opsi B adalah jalan pintas mekanis yang menghilangkan esensi keseimbangan persamaan matematika!")
 
         if st.button("⚖️ Selesaikan dengan Prinsip Kesetaraan", type="primary", key="btn_plsv"):
             try:
                 res_plsv = selesaikan_plsv(in_plsv)
+                log_aktivitas_siswa("Kalkulator", "Persamaan Linear (PLSV)", in_plsv, res_plsv["solusi"])
                 st.success(f"Solusi Terbukti: **{res_plsv['solusi']}**")
 
                 for step in res_plsv["langkah_langkah"]:
@@ -723,6 +801,7 @@ elif st.session_state.current_panel == "4. Kalkulator Siap Digunakan":
                             )
                             st.markdown(jawaban_ai)
                             st.session_state.chat_history_ai.append({"role": "assistant", "content": jawaban_ai})
+                            log_aktivitas_siswa("Tutor AI", "Tanya Tutor AI (RMT)", pesan_untuk_dikirim, jawaban_ai)
                         except Exception as e:
                             st.error(f"⚠️ Terjadi kendala: {str(e)}")
 
@@ -765,33 +844,105 @@ elif st.session_state.current_panel == "📊 Dashboard Data Siswa":
         if st.button("Kembali ke Beranda"):
             pindah_ke("1. Selamat Datang")
     else:
-        st.subheader("📊 Rekap Data Registrasi Siswa (Panel Guru)")
-        st.write("Daftar siswa yang telah mengisi identitas dan token akses yang valid:")
+        st.subheader("📊 Dashboard Rekap Data & Penelitian RMT (Panel Guru)")
 
-        if os.path.exists(FILE_DATA_SISWA):
+        if supabase_aktif():
+            ok_db, msg_db = uji_koneksi_supabase()
+            if ok_db:
+                st.success(f"☁️ **Database Cloud Aktif:** {msg_db}")
+            else:
+                st.error(f"⚠️ **Koneksi Supabase bermasalah:** {msg_db} — Pastikan Anda sudah menjalankan `supabase_schema.sql` di SQL Editor Supabase.")
+        else:
+            st.info("💾 **Mode Penyimpanan Lokal (CSV/JSON):** Untuk penyimpanan cloud permanen, isi `SUPABASE_URL` dan `SUPABASE_KEY` di `.streamlit/secrets.toml`.")
+
+        tab_reg, tab_rmt = st.tabs(["📋 Data Registrasi Siswa", "🧠 Log Aktivitas & Berpikir RMT Siswa"])
+
+        with tab_reg:
+            st.write("Daftar siswa yang telah mengisi identitas dan token akses yang valid:")
+            df_reg = None
             try:
-                df = pd.read_csv(FILE_DATA_SISWA)
-                st.markdown(f"**Total Siswa Terdaftar:** `{len(df)} Siswa`")
-                st.dataframe(df, use_container_width=True)
+                if supabase_aktif():
+                    rows = ambil_semua_siswa_supabase()
+                    df_reg = pd.DataFrame(rows) if rows else pd.DataFrame(
+                        columns=["Waktu_Registrasi", "Nama_Siswa", "Kelas", "Asal_Sekolah", "No_Absen", "Pemahaman_Awal"]
+                    )
+                elif os.path.exists(FILE_DATA_SISWA):
+                    df_reg = pd.read_csv(FILE_DATA_SISWA)
+            except Exception as e:
+                st.error(f"Gagal membaca data siswa: {str(e)}")
+
+            if df_reg is not None and not df_reg.empty:
+                st.markdown(f"**Total Siswa Terdaftar:** `{len(df_reg)} Siswa`")
+                st.dataframe(df_reg, use_container_width=True)
 
                 col_d1, col_d2 = st.columns([2, 1])
                 with col_d1:
-                    csv_data = df.to_csv(index=False).encode('utf-8')
+                    csv_data = df_reg.to_csv(index=False).encode("utf-8")
                     st.download_button(
                         label="📥 Unduh Rekap Data Siswa (Format CSV / Excel)",
                         data=csv_data,
                         file_name=f"rekap_siswa_aljabar_{datetime.now().strftime('%Y%m%d_%H%M')}.csv",
                         mime="text/csv",
-                        type="primary"
+                        type="primary",
                     )
                 with col_d2:
-                    if st.button("🗑️ Kosongkan Seluruh Data Siswa", type="secondary"):
-                        with open(FILE_DATA_SISWA, mode="w", newline="", encoding="utf-8") as f:
-                            writer = csv.writer(f)
-                            writer.writerow(["Waktu_Registrasi", "Nama_Siswa", "Kelas", "Asal_Sekolah", "No_Absen", "Pemahaman_Awal"])
-                        st.warning("Data siswa berhasil dikosongkan.")
-                        st.rerun()
-            except Exception as e:
-                st.error(f"Gagal membaca data: {str(e)}")
-        else:
-            st.info("Belum ada data siswa yang masuk.")
+                    if st.button("🗑️ Kosongkan Seluruh Data Siswa", type="secondary", key="btn_clear_siswa"):
+                        try:
+                            if supabase_aktif():
+                                hapus_semua_siswa_supabase()
+                            if os.path.exists(FILE_DATA_SISWA):
+                                with open(FILE_DATA_SISWA, mode="w", newline="", encoding="utf-8") as f:
+                                    writer = csv.writer(f)
+                                    writer.writerow(["Waktu_Registrasi", "Nama_Siswa", "Kelas", "Asal_Sekolah", "No_Absen", "Pemahaman_Awal"])
+                            st.warning("Data siswa berhasil dikosongkan.")
+                            st.rerun()
+                        except Exception as e:
+                            st.error(f"Gagal menghapus data: {str(e)}")
+            else:
+                st.info("Belum ada data registrasi siswa yang masuk.")
+
+        with tab_rmt:
+            st.write("Rekaman proses berpikir RMT siswa (jawaban kuis pemantik, soal kalkulator, dan tanya-jawab Tutor AI):")
+            if not supabase_aktif():
+                st.warning("Fitur pencatatan log aktivitas RMT lintas perangkat memerlukan database **Supabase** yang aktif.")
+            else:
+                try:
+                    rows_rmt = ambil_aktivitas_rmt_supabase(limit=300)
+                    if rows_rmt:
+                        df_rmt = pd.DataFrame(rows_rmt)
+                        col_f1, col_f2 = st.columns(2)
+                        with col_f1:
+                            filter_jenis = st.multiselect(
+                                "Filter Jenis Aktivitas:",
+                                options=sorted(df_rmt["Jenis"].dropna().unique().tolist()),
+                                default=sorted(df_rmt["Jenis"].dropna().unique().tolist()),
+                            )
+                        with col_f2:
+                            filter_nama = st.text_input("Cari Nama Siswa:", placeholder="Ketik sebagian nama...")
+
+                        df_tampil = df_rmt[df_rmt["Jenis"].isin(filter_jenis)]
+                        if filter_nama.strip():
+                            df_tampil = df_tampil[df_tampil["Nama_Siswa"].str.contains(filter_nama.strip(), case=False, na=False)]
+
+                        st.markdown(f"**Total Aktivitas Tercatat:** `{len(df_tampil)} Rekaman`")
+                        st.dataframe(df_tampil, use_container_width=True)
+
+                        col_r1, col_r2 = st.columns([2, 1])
+                        with col_r1:
+                            csv_rmt = df_tampil.to_csv(index=False).encode("utf-8")
+                            st.download_button(
+                                label="📥 Unduh Log Aktivitas RMT (CSV)",
+                                data=csv_rmt,
+                                file_name=f"log_aktivitas_rmt_{datetime.now().strftime('%Y%m%d_%H%M')}.csv",
+                                mime="text/csv",
+                                type="primary",
+                            )
+                        with col_r2:
+                            if st.button("🗑️ Kosongkan Log Aktivitas RMT", type="secondary", key="btn_clear_rmt"):
+                                hapus_semua_aktivitas_supabase()
+                                st.warning("Log aktivitas RMT berhasil dikosongkan.")
+                                st.rerun()
+                    else:
+                        st.info("Belum ada log aktivitas siswa yang tercatat di Supabase.")
+                except Exception as e:
+                    st.error(f"Gagal mengambil log aktivitas RMT: {str(e)}")

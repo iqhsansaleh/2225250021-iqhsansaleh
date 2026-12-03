@@ -73,6 +73,20 @@ Aplikasi kini dilengkapi dengan **Tab 6: Tanya Tutor AI (RMT)** yang ditenagai o
 
 ---
 
+## ☁️ Integrasi Database Cloud Supabase (Opsional)
+
+Aplikasi mendukung penyimpanan permanen di **Supabase (PostgreSQL)** sebagai pengganti file lokal `data_siswa.csv` dan `config_guru.json`, sekaligus mencatat log penalaran RMT siswa:
+
+1. Buka proyek Anda di [Supabase Dashboard](https://supabase.com/dashboard) $\rightarrow$ **SQL Editor**.
+2. Jalankan seluruh skrip SQL dari file [`supabase_schema.sql`](supabase_schema.sql) untuk membuat tabel:
+   * `siswa_registrasi` (data registrasi siswa)
+   * `konfigurasi_guru` (`token_aktif` dan `pin_guru`)
+   * `aktivitas_rmt` (log kuis uji nalar RMT, soal kalkulator, dan riwayat chat Tutor AI)
+3. Masuk ke **Project Settings → API**, salin **Project URL** dan **service_role / secret key** (atau `anon` key jika RLS policy diaktifkan).
+4. Tambahkan ke `.streamlit/secrets.toml` (lokal) atau **App Settings → Secrets** (Streamlit Cloud).
+
+---
+
 ## 🔐 Konfigurasi Rahasia & API Key
 
 Aplikasi membaca kunci rahasia secara otomatis melalui `.streamlit/secrets.toml` (lokal) atau **App Settings → Secrets** (Streamlit Cloud).
@@ -86,6 +100,12 @@ GEMINI_API_KEY = "AIzaSy..."
 # 2. Pengaturan Token Siswa & PIN Guru
 token_aktif = "UJICOBA2026"
 pin_guru = "123456"
+
+# 3. Database Cloud Supabase (Opsional)
+SUPABASE_URL = "https://xyzcompany.supabase.co"
+SUPABASE_KEY = "eyJ..."
 ```
 
-*Catatan: Jika API Key belum ditulis di `secrets.toml`, siswa/guru tetap dapat memasukkannya langsung secara fleksibel melalui antarmuka Tab 6 pada aplikasi.*
+*Catatan:*
+* *Jika API Key Gemini belum ditulis di `secrets.toml`, siswa/guru tetap dapat memasukkannya langsung melalui antarmuka Tab 6.*
+* *Jika Supabase belum dikonfigurasi, aplikasi otomatis tetap berjalan normal menggunakan penyimpanan lokal (`data_siswa.csv` & `config_guru.json`).*
